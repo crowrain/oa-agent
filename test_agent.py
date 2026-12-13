@@ -1,4 +1,6 @@
-import sys,unittest
+import sys,unittest,json
+from unittest.mock import patch
+from types import SimpleNamespace
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).parent))
 import agent
@@ -35,4 +37,20 @@ class Safety(unittest.TestCase):
   self.assertEqual(agent.choose_factory([factory],catalog,economy)[1]['type'],'ARMPW')
   self.assertIsNone(agent.choose_factory([factory],catalog,economy,'ARMFLASH'))
   self.assertEqual(agent.choose_unfinished_repair([builder,incomplete],catalog)[1]['id'],8)
+ def test_controls_preserve_instruction_and_pause(self):
+  controls=agent.Controls();controls.set_instruction('  Построить ARMSOLAR  ')
+  self.assertEqual(controls.state(),('Построить ARMSOLAR',1,False))
+  controls.set_paused(True);self.assertEqual(controls.state(),('Построить ARMSOLAR',1,True))
+  controls.set_instruction('');self.assertEqual(controls.state(),('',2,True))
+  with self.assertRaises(ValueError): controls.set_instruction('x'*2001)
+ def test_player_instruction_is_sent_to_model(self):
+  response={'choices':[{'message':{'content':'{"goal":"economy","reason":"Хорошо","build_type":"ARMSOLAR"}'}}]}
+  fake=SimpleNamespace(returncode=0,stdout=json.dumps(response).encode(),stderr=b'')
+  with patch.object(agent.subprocess,'run',return_value=fake) as run:
+   plan,_=agent.query_model({'tick':42},'Построить ARMSOLAR')
+  body=json.loads(run.call_args.kwargs['input'])
+  content=json.loads(body['messages'][1]['content'])
+  self.assertEqual(content['player_instruction'],'Построить ARMSOLAR')
+  self.assertEqual(content['game_state']['tick'],42)
+  self.assertEqual(plan['build_type'],'ARMSOLAR')
 if __name__=='__main__':unittest.main()
