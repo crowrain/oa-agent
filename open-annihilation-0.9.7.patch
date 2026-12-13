@@ -1,0 +1,237 @@
+diff --git a/cmake/OaTextFonts.cmake b/cmake/OaTextFonts.cmake
+index 8806e7d..d763c14 100644
+--- a/cmake/OaTextFonts.cmake
++++ b/cmake/OaTextFonts.cmake
+@@ -101,7 +101,8 @@ if(NOT TARGET harfbuzz::harfbuzz)
+     set(oa_harfbuzz_named TRUE)
+   endif()
+   if(oa_harfbuzz_named)
+-    if(EXISTS "${harfbuzz_DIR}/harfbuzzConfig.cmake")
++    if(EXISTS "${harfbuzz_DIR}/harfbuzzConfig.cmake" OR
++       EXISTS "${harfbuzz_DIR}/harfbuzz-config.cmake")
+       find_package(harfbuzz CONFIG QUIET)
+     endif()
+   else()
+diff --git a/docs/mcp.md b/docs/mcp.md
+index b823c43..1bbf260 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -382,7 +382,7 @@ the match ends, or at `max_ticks`. The answer says why it stopped.
+ | `units.list` | | The units the local player is shown. Each has its id, type (the unit name, such as `ARMCOM`), name, side, owner, position in map pixels, health, build progress as a percent, flags (`selected`, `radar`, `cloaked`) and its current order. |
+ | `units.get` | | One of those units. |
+ | `units.orders` | | That unit's primary and secondary queues. |
+-| `units.types` | | The catalogue of types, not the units on the field: build options, weapons, maximum speed, and sight, radar and sonar distances. |
++| `units.types` | | The catalogue of types, not the units on the field: build options, weapons, build costs, maximum speed, and sight, radar and sonar distances. Costs are whole resource units rounded up; -1 means the cost was invalid. |
+ | `orders.issue` | yes | Gives move, patrol, attack, guard, repair, reclaim, build, factory or stop. |
+ | `orders.state` | yes | Sets fire or move to 0, 1 or 2, or switches on, off or cloak. |
+ | `units.select` | yes | Selects units, as a player would. |
+diff --git a/src/app/include/oa/app/match_view.hpp b/src/app/include/oa/app/match_view.hpp
+index 0e2c165..8b16a87 100644
+--- a/src/app/include/oa/app/match_view.hpp
++++ b/src/app/include/oa/app/match_view.hpp
+@@ -87,6 +87,8 @@ struct TypeRecord {
+     int32_t sight{};                  ///< sight distance, as the definition stores it
+     int32_t radar{};                  ///< radar distance, as the definition stores it
+     int32_t sonar{};                  ///< sonar distance, as the definition stores it
++    int32_t metal_cost{};             ///< build metal, rounded up; -1 when invalid
++    int32_t energy_cost{};            ///< build energy, rounded up; -1 when invalid
+ };
+ 
+ /// One feature standing on the map, at the plot that holds its origin.
+diff --git a/src/app/mcp/tests/check_native_orders.py b/src/app/mcp/tests/check_native_orders.py
+index 498aceb..ca9c676 100644
+--- a/src/app/mcp/tests/check_native_orders.py
++++ b/src/app/mcp/tests/check_native_orders.py
+@@ -470,6 +470,29 @@ def main():
+             solar = solar_name(catalog)
+             require(solar is not None, f"the commander builds no solar: {catalog}")
+ 
++            call_id += 1
++            product = call_tool(process, stdout_lines, stderr_lines, log_dir, call_id,
++                                "units.types", {"type": solar})
++            product_types = product.get("types") or []
++            require(len(product_types) == 1 and product_types[0].get("metal_cost", -1) >= 0
++                    and product_types[0].get("energy_cost", -1) >= 0,
++                    f"the solar costs were not reported: {product}")
++
++            call_id += 1
++            invalid_point = call_tool(process, stdout_lines, stderr_lines, log_dir, call_id,
++                "orders.issue", {"units": [commander_id], "kind": "build", "type": solar,
++                                 "point": [-1, 0]})
++            require("outside the map" in invalid_point.get("_error", ""),
++                    f"outside map build answered {invalid_point}")
++
++            other_solar = "CORSOLAR" if solar == "ARMSOLAR" else "ARMSOLAR"
++            call_id += 1
++            invalid_type = call_tool(process, stdout_lines, stderr_lines, log_dir, call_id,
++                "orders.issue", {"units": [commander_id], "kind": "build", "type": other_solar,
++                                 "point": [origin_x + 64, origin_z + 32]})
++            require("cannot build" in invalid_type.get("_error", ""),
++                    f"unbuildable type answered {invalid_type}")
++
+             call_id += 1
+             built = call_tool(
+                 process, stdout_lines, stderr_lines, log_dir, call_id, "orders.issue",
+diff --git a/src/app/mcp/tests/units_test.cpp b/src/app/mcp/tests/units_test.cpp
+index 8862618..a8ac18e 100644
+--- a/src/app/mcp/tests/units_test.cpp
++++ b/src/app/mcp/tests/units_test.cpp
+@@ -459,6 +459,8 @@ void check_types() {
+     lab.speed = 0;
+     lab.sight = 400;
+     lab.radar = 0;
++    lab.metal_cost = 650;
++    lab.energy_cost = 1800;
+     picture.types.push_back(lab);
+     oa::app::TypeRecord commander;
+     commander.index = 1;
+@@ -489,6 +491,10 @@ void check_types() {
+                 }
+                 const json::Json* sight = record.find("sight");
+                 OA_CHECK(sight != nullptr && sight->integer() && *sight->integer() == 400);
++                const json::Json* metal = record.find("metal_cost");
++                const json::Json* energy = record.find("energy_cost");
++                OA_CHECK(metal != nullptr && metal->integer() && *metal->integer() == 650);
++                OA_CHECK(energy != nullptr && energy->integer() && *energy->integer() == 1800);
+             }
+         }
+     }
+diff --git a/src/app/mcp/units.cpp b/src/app/mcp/units.cpp
+index 38a7cc6..cd79b72 100644
+--- a/src/app/mcp/units.cpp
++++ b/src/app/mcp/units.cpp
+@@ -573,6 +573,10 @@ void write_type(json::JsonWriter& writer, const oa::app::TypeRecord& record) {
+     writer.integer(record.radar);
+     writer.key("sonar");
+     writer.integer(record.sonar);
++    writer.key("metal_cost");
++    writer.integer(record.metal_cost);
++    writer.key("energy_cost");
++    writer.integer(record.energy_cost);
+     writer.end_object();
+ }
+ 
+diff --git a/src/app/runtime_match_view.cpp b/src/app/runtime_match_view.cpp
+index 7c621ad..37699bf 100644
+--- a/src/app/runtime_match_view.cpp
++++ b/src/app/runtime_match_view.cpp
+@@ -32,6 +32,7 @@
+ #include <deque>
+ #include <exception>
+ #include <memory>
++#include <limits>
+ #include <span>
+ #include <string>
+ #include <string_view>
+@@ -42,6 +43,14 @@ namespace {
+ 
+ constexpr std::size_t kQueueCopy = 32;
+ 
++/// A build cost rounded up for callers reserving whole resources.
++int32_t whole_build_cost(float cost) {
++    if (!std::isfinite(cost) || cost < 0 || static_cast<double>(cost) >
++            static_cast<double>(std::numeric_limits<int32_t>::max()))
++        return -1;
++    return static_cast<int32_t>(std::ceil(static_cast<double>(cost)));
++}
++
+ /// Copies a fixed character field, stopping at the first NUL.
+ ///
+ /// @param bytes the field
+@@ -683,6 +692,8 @@ struct MatchViewAccess {
+             record.sight = def.sight_distance;
+             record.radar = def.radar_distance;
+             record.sonar = def.sonar_distance;
++            record.metal_cost = whole_build_cost(def.build_cost_metal);
++            record.energy_cost = whole_build_cost(def.build_cost_energy);
+             catalog->push_back(std::move(record));
+         }
+     }
+diff --git a/src/app/runtime_play_host.cpp b/src/app/runtime_play_host.cpp
+index 6619f91..cdedfff 100644
+--- a/src/app/runtime_play_host.cpp
++++ b/src/app/runtime_play_host.cpp
+@@ -26,6 +26,7 @@
+ #include "oa/data/mission_types.hpp"
+ #include "oa/present/scene_grid.hpp"
+ #include "oa/present/world_renderer/world_camera.hpp"
++#include "oa/sim/ai.hpp"
+ #include "oa/sim/gameplay_input/order_cursor.hpp"
+ #include "oa/sim/ground_orders/goals.hpp"
+ #include "oa/sim/match_runtime.hpp"
+@@ -34,8 +35,10 @@
+ #include "oa/ui/console/game_fields.hpp"
+ #include "oa/ui/console/hotkeys.hpp"
+ 
++#include <algorithm>
+ #include <array>
+ #include <cctype>
++#include <cmath>
+ #include <cstddef>
+ #include <cstdint>
+ #include <exception>
+@@ -531,6 +534,11 @@ struct PlayHostAccess {
+         uint16_t& product
+     ) {
+         product = 0;
++        const oa::World& world = app.match_->state();
++        if (request.has_point && (request.point.x < 0 || request.point.z < 0 ||
++            request.point.x >= world.game.map_pixel_width ||
++            request.point.z >= world.game.map_pixel_height))
++            return "the point is outside the map";
+         switch (request.kind) {
+         case PlayOrderKind::move:
+         case PlayOrderKind::patrol:
+@@ -580,19 +588,48 @@ struct PlayHostAccess {
+         case PlayOrderKind::mobile_build:
+             if (!request.has_point)
+                 return "the order needs a point";
+-            return product_of(app, request, product);
++            break;
+         case PlayOrderKind::building_build:
+             if (request.count < 1)
+                 return "the count is not a number of units";
+-            return product_of(app, request, product);
++            break;
+         case PlayOrderKind::factory:
+             if (request.count == 0)
+                 return "a factory order needs a count";
+-            return product_of(app, request, product);
++            break;
+         case PlayOrderKind::stop:
+             return {};
+         }
+-        return "the order was refused";
++        if (const std::string why = product_of(app, request, product); !why.empty())
++            return why;
++        const auto& def = world.unit_defs[product];
++        if (!std::isfinite(def.build_cost_metal) || !std::isfinite(def.build_cost_energy) ||
++            def.build_cost_metal < 0 || def.build_cost_energy < 0)
++            return "the product has an invalid cost";
++        const auto& storage = app.match_->computer_player_state();
++        const auto* players = static_cast<const oa::sim::ai::ComputerPlayers*>(storage.get());
++        if (players == nullptr || players->build_list_runs == nullptr)
++            return "the build lists are unavailable";
++        for (const uint16_t id : ids) {
++            const auto type = app.match_->world().slots[id].record.type_index;
++            const uint16_t* run = players->build_list_runs;
++            const uint16_t* const end = run + players->build_list_run_length;
++            bool found = false;
++            for (uint32_t cursor = 0; cursor < world.unit_def_count && run < end; ++cursor) {
++                const uint32_t count = *run++;
++                const uint32_t length = std::min(count, static_cast<uint32_t>(end - run));
++                if (cursor == type) {
++                    for (uint32_t item = 0; item < length; ++item)
++                        if (run[item] == product)
++                            found = true;
++                    break;
++                }
++                run += length;
++            }
++            if (!found)
++                return "the unit cannot build that type";
++        }
++        return {};
+     }
+ 
+     /// Gives one unit the order. The caller has already checked the units and the target.
