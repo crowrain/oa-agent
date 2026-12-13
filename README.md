@@ -1,24 +1,29 @@
-# Local model agent for Open Annihilation
+# Локальный агент для Open Annihilation
 
-Experimental local LLM strategy controller for Open Annihilation 0.9.7 and the original Total Annihilation game data. The agent uses the game's MCP interface and an OpenAI-compatible chat-completions server. It is an early prototype, not a fully validated autonomous player.
+Экспериментальный агент использует локальную языковую модель для выбора стратегических целей в Open Annihilation 0.9.7. Для игры необходимы отдельно приобретённые данные Total Annihilation. Это прототип: полноценная автономная партия до победы пока не подтверждена.
 
-## Setup
+## Установка
 
-1. Obtain the original game data separately. Steam game assets and built binaries are not included.
-2. Check out [Open Annihilation 0.9.7](https://github.com/open-annihilation/open-annihilation/tree/v0.9.7), then run `git apply /path/to/open-annihilation-0.9.7.patch` in that checkout. Build it according to its instructions. The patch exposes costs and adds validation of map bounds and build options.
-3. Install Python 3 and curl. Set `OA_AGENT_MODEL_URL` to your server's full `/v1/chat/completions` URL if it differs from the default, and set `MODEL` in `agent.py` to the served model name.
-4. Run (adjust paths for your system):
+1. Подготовьте данные оригинальной игры. Файлы Steam и собранные исполняемые файлы в этот репозиторий не входят.
+2. Скачайте исходники [Open Annihilation 0.9.7](https://github.com/open-annihilation/open-annihilation/tree/v0.9.7). В каталоге исходников выполните `git apply /путь/к/open-annihilation-0.9.7.patch` и соберите движок по инструкции проекта. Патч добавляет передачу стоимости и проверку границ карты и доступности построек.
+3. Установите Python 3 и curl. При необходимости задайте переменную `OA_AGENT_MODEL_URL` с полным адресом сервера, включая `/v1/chat/completions`, и измените имя модели в переменной `MODEL` файла `agent.py`.
+4. Запустите агента, подставив свои пути:
 
 ```powershell
-python agent.py --game C:\path\to\open-annihilation.exe --game-dir "C:\path\to\Total Annihilation" --work-dir .\run-data --stage full --auto-start
+python agent.py --game C:\путь\к\open-annihilation.exe --game-dir "C:\путь\к\Total Annihilation" --work-dir .\run-data --stage full --auto-start
 ```
 
-The default model endpoint is `http://192.168.1.141:8080/v1/chat/completions`, with model `Ciru-MASTERCLASS-Qwen4-35B-A3B-DFlash2-1M`. Run only on a trusted network: observations are sent to that server. Press Enter in the console to stop issuing commands while leaving the game open; close the game to exit. Observations, decisions, errors and orders are recorded in `run-data/decisions.jsonl`. The agent supports single-player, base game only.
+По умолчанию используется модель `Ciru-MASTERCLASS-Qwen4-35B-A3B-DFlash2-1M` по адресу `http://192.168.1.141:8080/v1/chat/completions`. Состояние игры передаётся серверу модели; используйте доверенную сеть. Агент рассчитан на одиночную игру без модов.
 
-For observation only, use `--stage observe`; for construction without army controls, use `--stage economy`. To run Python tests: `python -m unittest test_agent`.
+Нажмите **Enter** в консоли, чтобы прекратить выдачу приказов и оставить игру открытой. Для выхода закройте игру. Наблюдения, решения, ошибки и приказы записываются в `run-data/decisions.jsonl`.
 
-## Current limitations
+Для режима наблюдения без приказов укажите `--stage observe`, для строительства без управления армией — `--stage economy`. Тесты посредника запускаются командой `python -m unittest test_agent`.
 
-The model selects broad goals periodically; ordinary code chooses and validates available actions. Building placement is approximate, the supported land building selection is limited, and resource affordability is estimated by the agent rather than strictly enforced by the engine. Invalid, stale and unsupported model responses are rejected and the last accepted goal is retained. The model may keep choosing economy and never progress to combat. Construction and production were exercised in short matches; a fully autonomous battle or victory has not been demonstrated. The upstream full test suite has not been run.
+## Ограничения
 
-The Open Annihilation patch modifies GPL-3.0-or-later code; see the upstream project for its license and attribution. Do not redistribute proprietary game data.
+Модель периодически выбирает общую цель, а обычный код подбирает и проверяет действия. Места для строительства выбираются приблизительно; список поддерживаемых наземных построек ограничен. Посредник оценивает достаточность ресурсов, но движок не выполняет строгую проверку запасов. Некорректные, устаревшие и неподдерживаемые ответы отклоняются; сохраняется последняя принятая цель. Модель может продолжать выбирать экономику и не перейти к бою.
+
+Строительство и производство проверялись в коротких партиях. Полностью автономный бой и победа не подтверждены; полный набор тестов исходного проекта не запускался.
+
+Патч изменяет код Open Annihilation, распространяемый по GPL-3.0-or-later; условия лицензии и сведения об авторах находятся в исходном проекте. Не распространяйте защищённые авторским правом игровые данные.
+
